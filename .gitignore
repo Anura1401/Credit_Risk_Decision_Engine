@@ -30,9 +30,21 @@ venv/
 env/
 ENV/
 
+# Jupyter & Streamlit
+.ipynb_checkpoints/
+.streamlit/
+
+# Raw Heavy Data files
+*.csv
+*.tsv
+*.zip
+*.tar.gz
+*.rar
+
 # IDE & OS files
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 *.log
+*.tmp
