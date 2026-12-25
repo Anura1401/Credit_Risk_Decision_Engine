@@ -1,5 +1,34 @@
 # Vehicle Loan Credit Risk & Lending Decision Framework
 
+## Shared pipeline on this branch
+
+Run `python -m unittest test_risk_pipeline` on synthetic fixtures.
+For a full run, put the original LTFS training CSV at `train_LTFS.csv` or set
+`LTFS_CSV` to its path. Keep the data local. Run `streamlit run app.py` or
+`python stage10_policy_simulation.py`. A deployment with only old Parquet
+scores or joblib artifacts needs the CSV for this branch. No old artifacts
+are loaded. Restart after replacing the data or changing the preprocessing.
+
+Stage 10 and the dashboard use risk_pipeline.py. The dashboard shares one
+fitted model between portfolio and applicant views. Pass a complete LTFS
+row to score_single_applicant or use the illustrative form, which assumes
+unobserved account details. State IDs are categorical. Unseen states have
+zero state contribution. Continuous scaling and category columns come from
+training only. The next date block fits the probability calibration.
+Whole days stay together. This does not establish that labels would already
+be available by the next block or that every field is known at application.
+
+Local check on 233,154 rows, held out 25–31 October 2018 (37,512 loans):
+ROC-AUC 0.6259, Brier 0.1876, mean prediction 23.11%, observed 26.28%.
+The model underestimates the event rate by 3.17 percentage points.
+The short test window and prior exploration limit generalisation. LGDs and
+loan decisions are scenarios. No lifetime loss or profitability is observed.
+
+## Historical research notes
+
+Other numbered scripts and the following baseline findings describe earlier
+experiments. Their splits and metrics do not validate this branch's model.
+
 A calibrated, leakage-checked probability-of-default model on real Indian NBFC vehicle
 loan data, converted into expected loss using externally-anchored recovery assumptions,
 with a threshold-based lending policy and a documented fair-lending risk finding.
@@ -57,8 +86,8 @@ threshold-based lending policy → a fairness audit of that policy.
 
 - **Concept drift, not covariate shift.** Between the train and test periods, the
   default rate rose from ~20.6% to ~26.4%. This rise held **within every bureau risk
-  band and every LTV band**, proving the shift is in the underlying default behavior
-  (`P(Y|X)`), not in who was applying for loans. Documented as a residual calibration
+  band and every LTV band**, suggesting a possible shift in default behavior
+  (`P(Y|X)`). Changes in borrower mix within bands remain possible. Documented as a residual calibration
   limitation (+3.13% average underestimation on test) rather than corrected for.
 - **Fair lending risk (headline finding).** A controlled residual test — predicting
   default using only legitimate credit covariates (bureau score, LTV, employment,

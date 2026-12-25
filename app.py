@@ -196,19 +196,23 @@ st.markdown("""
 # -----------------------------------------------------------------------------
 # 2. DATA LOADING (CACHED)
 # -----------------------------------------------------------------------------
-@st.cache_data
-def load_app_data():
-    data_dir = 'data'
-    if os.path.exists(os.path.join(data_dir, 'test_scored.parquet')):
-        test_df = pd.read_parquet(os.path.join(data_dir, 'test_scored.parquet'))
-        policy_df = pd.read_parquet(os.path.join(data_dir, 'policy_grid.parquet'))
-    else:
-        import stage10_policy_simulation as s10
-        test_df = s10.test_df
-        policy_df = s10.policy_df
-    return test_df, policy_df
+from risk_pipeline import train, policy_grid
 
-test_df, policy_df = load_app_data()
+
+@st.cache_resource
+def load_app_data(csv_path, modified_ns):
+    model, test = train(pd.read_csv(csv_path))
+    return model, test, policy_grid(test)
+
+
+csv_path = os.environ.get('LTFS_CSV', 'train_LTFS.csv')
+if not os.path.exists(csv_path):
+    st.error('Place train_LTFS.csv in the project directory to rebuild the shared model. Legacy scores are incompatible.')
+    st.stop()
+model, test_df, policy_df = load_app_data(csv_path, os.stat(csv_path).st_mtime_ns)
+from sklearn.metrics import roc_auc_score, brier_score_loss
+observed = test_df.loan_default
+predicted = test_df.calibrated_pd
 
 # -----------------------------------------------------------------------------
 # 3. COMPACT TOP HEADER BAR
@@ -244,13 +248,11 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### 📋 **Model Governance**")
     st.caption("**Champion Model:** Balanced Logistic Regression")
-    st.caption("**Discrimination:** ROC-AUC `0.6246` | PR-AUC `0.3545`")
-    st.caption("**Calibration:** Platt Scaling (Brier `0.1881`)")
-    st.caption("**Score Stability:** PSI `0.00287` (Stable < 0.10)")
+    st.caption(f"ROC-AUC {roc_auc_score(observed, predicted):.4f} · Brier {brier_score_loss(observed, predicted):.4f}")
     st.caption("**Recovery Scenarios:** 30% (Opt), 50% (Base), 65% (Stress)")
     
     st.markdown("---")
-    st.caption("🔒 **Regulatory Compliance:** Zero expected profit calculations displayed.")
+    st.caption("Research simulation. Loss scenarios assume recovery rates.")
 
 # Universal Plotly Theme Helper
 def get_chart_layout(title="", height=350):
@@ -270,168 +272,186 @@ def get_chart_layout(title="", height=350):
 # VIEW 1: PORTFOLIO OVERVIEW & GOVERNANCE
 # =============================================================================
 if view_mode == "📊 Portfolio Overview & Governance":
-    st.markdown("### **Portfolio Risk & Model Governance Overview**")
-    st.caption("Executive audit of scorecard calibration, portfolio loss horizon, and geographic state parity.")
+    st.subheader("Out-of-time portfolio")
+    st.caption(f"Disbursed {test_df.parsed_disbursal.min():%d %b %Y} through {test_df.parsed_disbursal.max():%d %b %Y}")
+    metrics = st.columns(4)
+    metrics[0].metric("Test loans", f"{len(test_df):,}")
+    metrics[1].metric("Mean predicted risk", f"{predicted.mean():.2%}")
+    metrics[2].metric("Observed event rate", f"{observed.mean():.2%}")
+    metrics[3].metric("Observed minus predicted", f"{100*(observed.mean()-predicted.mean()):+.2f} pp")
+    st.subheader("Calibration by predicted risk")
+    groups = pd.qcut(predicted, 10, duplicates="drop")
+    audit = test_df.groupby(groups, observed=True).agg(
+        loans=("loan_default", "size"), predicted=("calibrated_pd", "mean"),
+        observed=("loan_default", "mean")).reset_index(drop=True)
+    audit.index += 1
+    st.plotly_chart(px.line(audit, x=audit.index, y=["predicted", "observed"], markers=True, labels={"index": "Risk group", "value": "Event rate"}))
+    st.dataframe(audit)
+    st.caption("Groups run from lowest to highest predicted risk. The event is the dataset label, not a measured lifetime loss.")
+    with st.expander("Archived analysis from the previous model"):
+        st.warning("All figures and conclusions below refer to the earlier split and model. They do not evaluate this refit.")
+        st.markdown("### **Portfolio Risk & Model Governance Overview**")
+        st.caption("Executive audit of scorecard calibration, portfolio loss horizon, and geographic state parity.")
 
-    # Executive KPI Cards
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.markdown("""
-        <div class='card-kpi'>
-            <div class='card-kpi-label'><span>Test Portfolio EAD</span> <span>💳</span></div>
-            <div class='card-kpi-value' style='color: #2563EB;'>₹197.26 Cr</div>
-            <div class='card-kpi-sub'>34,974 Active Test Loans</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with col2:
-        st.markdown("""
-        <div class='card-kpi'>
-            <div class='card-kpi-label'><span>Observed Default Rate</span> <span>📈</span></div>
-            <div class='card-kpi-value' style='color: #DC2626;'>26.36%</div>
-            <div class='card-kpi-sub'>+5.78% Late-Period Drift</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with col3:
-        st.markdown("""
-        <div class='card-kpi'>
-            <div class='card-kpi-label'><span>Scorecard PSI</span> <span>⚡</span></div>
-            <div class='card-kpi-value' style='color: #059669;'>0.0029</div>
-            <div class='card-kpi-sub'>High Stability (&lt; 0.10)</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with col4:
-        st.markdown("""
-        <div class='card-kpi'>
-            <div class='card-kpi-label'><span>Expected Loss Range</span> <span>🛡️</span></div>
-            <div class='card-kpi-value' style='color: #7C3AED;'>₹14.2–30.7 Cr</div>
-            <div class='card-kpi-sub'>Base Case: ₹23.60 Cr (50% LGD)</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    # Governance Tabs
-    tab1, tab2, tab3, tab4 = st.tabs([
-        "🎯 Scorecard & Calibration",
-        "📊 Portfolio Expected Loss",
-        "⚖️ Fair Lending & State Disparity",
-        "🌊 Concept Drift Deepdive"
-    ])
-
-    with tab1:
-        st.markdown("##### **1. Production Scorecard vs. Benchmark & Platt Reliability Curve**")
-        g1, g2 = st.columns(2)
-        with g1:
+        # Executive KPI Cards
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
             st.markdown("""
-            **Model Selection & Performance Summary:**
-            - **Champion (Logistic Regression):** ROC-AUC = `0.6246`, PR-AUC = `0.3545`, Test Brier = `0.1881`
-            - **Challenger (XGBoost Benchmark):** ROC-AUC = `0.6420`, PR-AUC = `0.3757`, Test Brier = `0.1832`
-            - **Selection Rationale:** Under Section 9.3 governance rules, Logistic Regression was selected as production champion to guarantee full linear odds-ratio auditability and regulatory transparency.
+            <div class='card-kpi'>
+                <div class='card-kpi-label'><span>Test Portfolio EAD</span> <span>💳</span></div>
+                <div class='card-kpi-value' style='color: #2563EB;'>₹197.26 Cr</div>
+                <div class='card-kpi-sub'>34,974 Active Test Loans</div>
+            </div>
+            """, unsafe_allow_html=True)
+        with col2:
+            st.markdown("""
+            <div class='card-kpi'>
+                <div class='card-kpi-label'><span>Observed Default Rate</span> <span>📈</span></div>
+                <div class='card-kpi-value' style='color: #DC2626;'>26.36%</div>
+                <div class='card-kpi-sub'>+5.78% Late-Period Drift</div>
+            </div>
+            """, unsafe_allow_html=True)
+        with col3:
+            st.markdown("""
+            <div class='card-kpi'>
+                <div class='card-kpi-label'><span>Scorecard PSI</span> <span>⚡</span></div>
+                <div class='card-kpi-value' style='color: #059669;'>0.0029</div>
+                <div class='card-kpi-sub'>High Stability (&lt; 0.10)</div>
+            </div>
+            """, unsafe_allow_html=True)
+        with col4:
+            st.markdown("""
+            <div class='card-kpi'>
+                <div class='card-kpi-label'><span>Expected Loss Range</span> <span>🛡️</span></div>
+                <div class='card-kpi-value' style='color: #7C3AED;'>₹14.2–30.7 Cr</div>
+                <div class='card-kpi-sub'>Base Case: ₹23.60 Cr (50% LGD)</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+        st.markdown("<br>", unsafe_allow_html=True)
+
+        # Governance Tabs
+        tab1, tab2, tab3, tab4 = st.tabs([
+            "🎯 Scorecard & Calibration",
+            "📊 Portfolio Expected Loss",
+            "⚖️ Fair Lending & State Disparity",
+            "🌊 Concept Drift Deepdive"
+        ])
+
+        with tab1:
+            st.markdown("##### **1. Production Scorecard vs. Benchmark & Platt Reliability Curve**")
+            g1, g2 = st.columns(2)
+            with g1:
+                st.markdown("""
+                **Model Selection & Performance Summary:**
+                - **Champion (Logistic Regression):** ROC-AUC = `0.6246`, PR-AUC = `0.3545`, Test Brier = `0.1881`
+                - **Challenger (XGBoost Benchmark):** ROC-AUC = `0.6420`, PR-AUC = `0.3757`, Test Brier = `0.1832`
+                - **Selection Rationale:** Under Section 9.3 governance rules, Logistic Regression was selected as production champion to guarantee full linear odds-ratio auditability and regulatory transparency.
+                """)
+                
+                comp_table = pd.DataFrame({
+                    'Dimension': ['ROC-AUC Score', 'PR-AUC Score', 'Brier Score (Calibrated)', 'Interpretability', 'Governance Role'],
+                    'Logistic Scorecard': ['0.6246', '0.3545', '0.1881', 'Linear Log-Odds (w_i · z_i)', 'Production Champion'],
+                    'XGBoost Benchmark': ['0.6420', '0.3757', '0.1832', 'Non-linear Tree Ensemble', 'Challenger Benchmark']
+                })
+                st.dataframe(comp_table, hide_index=True, use_container_width=True)
+
+            with g2:
+                pred_dec = [9.96, 13.91, 16.92, 19.89, 22.84, 25.80, 28.76, 31.72, 34.73, 37.86]
+                obs_dec = [11.08, 16.32, 18.52, 23.63, 27.24, 29.80, 32.74, 35.97, 37.77, 40.47]
+                
+                fig_rel = go.Figure()
+                fig_rel.add_trace(go.Scatter(x=pred_dec, y=obs_dec, mode='lines+markers', name='Test Holdout Calibration', line=dict(color='#2563EB', width=2.5)))
+                fig_rel.add_trace(go.Scatter(x=[5, 45], y=[5, 45], mode='lines', name='Perfect Baseline (y=x)', line=dict(color='#94A3B8', dash='dash')))
+                fig_rel.update_layout(get_chart_layout("Reliability Diagram (Held-Out Test Set)", height=320), xaxis_title="Calibrated Predicted PD (%)", yaxis_title="Observed Default Rate (%)")
+                st.plotly_chart(fig_rel, use_container_width=True)
+
+            st.markdown("""
+            <div class='box-alert'>
+                <b>Mandatory Calibration Audit Note:</b> Platt-calibrated PDs exhibit an empirical +3.13% average underestimation on late-period test data (+4.25% in mid-risk deciles 4–9). Out-of-sample expected loss is therefore likely somewhat higher than base projections.
+            </div>
+            """, unsafe_allow_html=True)
+
+        with tab2:
+            st.markdown("##### **2. Portfolio Capital at Risk across LGD Scenarios**")
+            st.caption("Expected Loss ($EL = PD \\times LGD \\times EAD$) across standard secured-retail recovery bounds.")
+            
+            l1, l2, l3 = st.columns(3)
+            with l1:
+                st.metric("Optimistic Scenario (30% LGD)", "₹14.16 Cr", "7.18% of Principal")
+            with l2:
+                st.metric("Base Case Benchmark (50% LGD)", "₹23.60 Cr", "11.96% of Principal")
+            with l3:
+                st.metric("Stressed Liquidation (65% LGD)", "₹30.68 Cr", "15.55% of Principal")
+
+            fig_el_sc = go.Figure()
+            fig_el_sc.add_trace(go.Bar(
+                x=['Optimistic (30% LGD)', 'Base Case (50% LGD)', 'Stressed (65% LGD)'],
+                y=[14.16, 23.60, 30.68],
+                marker_color=['#10B981', '#6366F1', '#EF4444'],
+                text=['₹14.16 Cr (7.18%)', '₹23.60 Cr (11.96%)', '₹30.68 Cr (15.55%)'],
+                textposition='auto'
+            ))
+            fig_el_sc.update_layout(get_chart_layout("Expected Loss by LGD Scenario (INR Crore)", height=300), yaxis_title="Expected Loss (INR Crore)")
+            st.plotly_chart(fig_el_sc, use_container_width=True)
+
+        with tab3:
+            st.markdown("##### **3. Fair Lending Risk & State Selection Parity**")
+            st.markdown("""
+            <div class='box-alert'>
+                <b>Fair Lending Risk Finding:</b> Controlled residual testing (model without <code>State_ID</code>) confirms that <b>State 13 ($N = 2,631$) displays an observed default rate of $35.42\%$ against a covariate-predicted PD of $25.88\%$ — a $+9.54\%$ unexplained residual default excess</b>.<br>
+                Because this residual could reflect unmeasured economic factors or protected demographic correlations, <b>applying a single uniform national cutoff (rather than state-differentiated thresholds) is the required policy governance standard</b>.
+            </div>
+            """, unsafe_allow_html=True)
+
+            state_records = [
+                {"State": "State 4", "Sample N": 6435, "Portfolio Share": "18.4%", "Mean PD": "21.83%", "Realized Default": "26.31%", "Approval (25% Cutoff)": 68.58, "Parity Ratio": 1.13, "80% Rule Compliance": "Compliant"},
+                {"State": "State 3", "Sample N": 6333, "Portfolio Share": "18.1%", "Mean PD": "21.53%", "Realized Default": "22.45%", "Approval (25% Cutoff)": 69.87, "Parity Ratio": 1.15, "80% Rule Compliance": "Compliant"},
+                {"State": "State 6", "Sample N": 4628, "Portfolio Share": "13.2%", "Mean PD": "22.47%", "Realized Default": "25.80%", "Approval (25% Cutoff)": 63.72, "Parity Ratio": 1.05, "80% Rule Compliance": "Compliant"},
+                {"State": "State 13", "Sample N": 2631, "Portfolio Share": "7.5%", "Mean PD": "27.72%", "Realized Default": "35.42%", "Approval (25% Cutoff)": 33.33, "Parity Ratio": 0.55, "80% Rule Compliance": "Fails 80% Rule"},
+                {"State": "State 5", "Sample N": 2355, "Portfolio Share": "6.7%", "Mean PD": "20.64%", "Realized Default": "24.25%", "Approval (25% Cutoff)": 73.72, "Parity Ratio": 1.21, "80% Rule Compliance": "Compliant"},
+                {"State": "State 9", "Sample N": 1893, "Portfolio Share": "5.4%", "Mean PD": "24.35%", "Realized Default": "26.36%", "Approval (25% Cutoff)": 52.98, "Parity Ratio": 0.87, "80% Rule Compliance": "Compliant"},
+                {"State": "State 8", "Sample N": 1827, "Portfolio Share": "5.2%", "Mean PD": "22.90%", "Realized Default": "28.90%", "Approval (25% Cutoff)": 59.77, "Parity Ratio": 0.98, "80% Rule Compliance": "Compliant"},
+                {"State": "State 14", "Sample N": 1433, "Portfolio Share": "4.1%", "Mean PD": "25.33%", "Realized Default": "31.75%", "Approval (25% Cutoff)": 41.87, "Parity Ratio": 0.69, "80% Rule Compliance": "Fails 80% Rule"},
+                {"State": "State 1", "Sample N": 1168, "Portfolio Share": "3.3%", "Mean PD": "20.61%", "Realized Default": "22.52%", "Approval (25% Cutoff)": 74.23, "Parity Ratio": 1.22, "80% Rule Compliance": "Compliant"},
+                {"State": "State 11", "Sample N": 964, "Portfolio Share": "2.8%", "Mean PD": "25.44%", "Realized Default": "21.27%", "Approval (25% Cutoff)": 47.82, "Parity Ratio": 0.79, "80% Rule Compliance": "Fails 80% Rule"},
+                {"State": "State 15", "Sample N": 953, "Portfolio Share": "2.7%", "Mean PD": "26.51%", "Realized Default": "26.97%", "Approval (25% Cutoff)": 41.03, "Parity Ratio": 0.68, "80% Rule Compliance": "Fails 80% Rule"},
+                {"State": "State 7", "Sample N": 797, "Portfolio Share": "2.3%", "Mean PD": "22.89%", "Realized Default": "25.22%", "Approval (25% Cutoff)": 61.48, "Parity Ratio": 1.01, "80% Rule Compliance": "Compliant"},
+                {"State": "State 17", "Sample N": 778, "Portfolio Share": "2.2%", "Mean PD": "24.92%", "Realized Default": "29.82%", "Approval (25% Cutoff)": 45.37, "Parity Ratio": 0.75, "80% Rule Compliance": "Fails 80% Rule"},
+                {"State": "State 18", "Sample N": 702, "Portfolio Share": "2.0%", "Mean PD": "27.97%", "Realized Default": "26.92%", "Approval (25% Cutoff)": 33.76, "Parity Ratio": 0.56, "80% Rule Compliance": "Fails 80% Rule"},
+                {"State": "State 2", "Sample N": 577, "Portfolio Share": "1.6%", "Mean PD": "21.02%", "Realized Default": "33.62%", "Approval (25% Cutoff)": 75.56, "Parity Ratio": 1.24, "80% Rule Compliance": "Compliant"},
+                {"State": "State 10", "Sample N": 481, "Portfolio Share": "1.4%", "Mean PD": "23.04%", "Realized Default": "22.45%", "Approval (25% Cutoff)": 61.12, "Parity Ratio": 1.01, "80% Rule Compliance": "Compliant"},
+                {"State": "State 16", "Sample N": 422, "Portfolio Share": "1.2%", "Mean PD": "27.61%", "Realized Default": "23.46%", "Approval (25% Cutoff)": 35.78, "Parity Ratio": 0.59, "80% Rule Compliance": "Fails 80% Rule"},
+                {"State": "State 12", "Sample N": 351, "Portfolio Share": "1.0%", "Mean PD": "21.49%", "Realized Default": "38.18%", "Approval (25% Cutoff)": 74.36, "Parity Ratio": 1.22, "80% Rule Compliance": "Compliant"}
+            ]
+            s_df = pd.DataFrame(state_records)
+            
+            fig_st = px.bar(
+                s_df,
+                x='Parity Ratio',
+                y='State',
+                orientation='h',
+                color='80% Rule Compliance',
+                color_discrete_map={'Compliant': '#2563EB', 'Fails 80% Rule': '#DC2626'},
+                title="Selection Parity Ratio by State (Moderate 25% Cutoff, N >= 150)"
+            )
+            fig_st.add_vline(x=1.0, line_dash="dash", line_color="#475569", annotation_text="Parity Baseline (1.00)")
+            fig_st.add_vline(x=0.8, line_dash="dot", line_color="#DC2626", annotation_text="80% Disparate Impact (0.80)")
+            fig_st.update_layout(get_chart_layout(height=450))
+            st.plotly_chart(fig_st, use_container_width=True)
+            st.dataframe(s_df, hide_index=True, use_container_width=True)
+
+        with tab4:
+            st.markdown("##### **4. Covariate Stability vs. Verified Concept Drift**")
+            st.markdown("""
+            - **Covariate Stability:** Key borrower attributes (`PERFORM_CNS.SCORE`, `ltv`, tradelines) demonstrated high temporal stability ($\text{PSI} < 0.012$). `asset_cost` shifted moderately ($\text{PSI} = 0.1896$) but has near-zero correlation with default ($r = 0.014$).
+            - **Outcome Drift:** Default rates rose across *all* borrower segments in late October (Super-Prime default rate rose from 9.98% to 15.36%).
+            - **Operational Non-Processing Dates:** Zero-volume disbursal days matched verified Indian holidays (Aug 15 Independence Day, Oct 2 Gandhi Jayanti, and clearing weekends).
             """)
-            
-            comp_table = pd.DataFrame({
-                'Dimension': ['ROC-AUC Score', 'PR-AUC Score', 'Brier Score (Calibrated)', 'Interpretability', 'Governance Role'],
-                'Logistic Scorecard': ['0.6246', '0.3545', '0.1881', 'Linear Log-Odds (w_i · z_i)', 'Production Champion'],
-                'XGBoost Benchmark': ['0.6420', '0.3757', '0.1832', 'Non-linear Tree Ensemble', 'Challenger Benchmark']
-            })
-            st.dataframe(comp_table, hide_index=True, use_container_width=True)
 
-        with g2:
-            pred_dec = [9.96, 13.91, 16.92, 19.89, 22.84, 25.80, 28.76, 31.72, 34.73, 37.86]
-            obs_dec = [11.08, 16.32, 18.52, 23.63, 27.24, 29.80, 32.74, 35.97, 37.77, 40.47]
-            
-            fig_rel = go.Figure()
-            fig_rel.add_trace(go.Scatter(x=pred_dec, y=obs_dec, mode='lines+markers', name='Test Holdout Calibration', line=dict(color='#2563EB', width=2.5)))
-            fig_rel.add_trace(go.Scatter(x=[5, 45], y=[5, 45], mode='lines', name='Perfect Baseline (y=x)', line=dict(color='#94A3B8', dash='dash')))
-            fig_rel.update_layout(get_chart_layout("Reliability Diagram (Held-Out Test Set)", height=320), xaxis_title="Calibrated Predicted PD (%)", yaxis_title="Observed Default Rate (%)")
-            st.plotly_chart(fig_rel, use_container_width=True)
-
-        st.markdown("""
-        <div class='box-alert'>
-            <b>Mandatory Calibration Audit Note:</b> Platt-calibrated PDs exhibit an empirical +3.13% average underestimation on late-period test data (+4.25% in mid-risk deciles 4–9). Out-of-sample expected loss is therefore likely somewhat higher than base projections.
-        </div>
-        """, unsafe_allow_html=True)
-
-    with tab2:
-        st.markdown("##### **2. Portfolio Capital at Risk across LGD Scenarios**")
-        st.caption("Expected Loss ($EL = PD \\times LGD \\times EAD$) across standard secured-retail recovery bounds.")
-        
-        l1, l2, l3 = st.columns(3)
-        with l1:
-            st.metric("Optimistic Scenario (30% LGD)", "₹14.16 Cr", "7.18% of Principal")
-        with l2:
-            st.metric("Base Case Benchmark (50% LGD)", "₹23.60 Cr", "11.96% of Principal")
-        with l3:
-            st.metric("Stressed Liquidation (65% LGD)", "₹30.68 Cr", "15.55% of Principal")
-
-        fig_el_sc = go.Figure()
-        fig_el_sc.add_trace(go.Bar(
-            x=['Optimistic (30% LGD)', 'Base Case (50% LGD)', 'Stressed (65% LGD)'],
-            y=[14.16, 23.60, 30.68],
-            marker_color=['#10B981', '#6366F1', '#EF4444'],
-            text=['₹14.16 Cr (7.18%)', '₹23.60 Cr (11.96%)', '₹30.68 Cr (15.55%)'],
-            textposition='auto'
-        ))
-        fig_el_sc.update_layout(get_chart_layout("Expected Loss by LGD Scenario (INR Crore)", height=300), yaxis_title="Expected Loss (INR Crore)")
-        st.plotly_chart(fig_el_sc, use_container_width=True)
-
-    with tab3:
-        st.markdown("##### **3. Fair Lending Risk & State Selection Parity**")
-        st.markdown("""
-        <div class='box-alert'>
-            <b>Fair Lending Risk Finding:</b> Controlled residual testing (model without <code>State_ID</code>) confirms that <b>State 13 ($N = 2,631$) displays an observed default rate of $35.42\%$ against a covariate-predicted PD of $25.88\%$ — a $+9.54\%$ unexplained residual default excess</b>.<br>
-            Because this residual could reflect unmeasured economic factors or protected demographic correlations, <b>applying a single uniform national cutoff (rather than state-differentiated thresholds) is the required policy governance standard</b>.
-        </div>
-        """, unsafe_allow_html=True)
-
-        state_records = [
-            {"State": "State 4", "Sample N": 6435, "Portfolio Share": "18.4%", "Mean PD": "21.83%", "Realized Default": "26.31%", "Approval (25% Cutoff)": 68.58, "Parity Ratio": 1.13, "80% Rule Compliance": "Compliant"},
-            {"State": "State 3", "Sample N": 6333, "Portfolio Share": "18.1%", "Mean PD": "21.53%", "Realized Default": "22.45%", "Approval (25% Cutoff)": 69.87, "Parity Ratio": 1.15, "80% Rule Compliance": "Compliant"},
-            {"State": "State 6", "Sample N": 4628, "Portfolio Share": "13.2%", "Mean PD": "22.47%", "Realized Default": "25.80%", "Approval (25% Cutoff)": 63.72, "Parity Ratio": 1.05, "80% Rule Compliance": "Compliant"},
-            {"State": "State 13", "Sample N": 2631, "Portfolio Share": "7.5%", "Mean PD": "27.72%", "Realized Default": "35.42%", "Approval (25% Cutoff)": 33.33, "Parity Ratio": 0.55, "80% Rule Compliance": "Fails 80% Rule"},
-            {"State": "State 5", "Sample N": 2355, "Portfolio Share": "6.7%", "Mean PD": "20.64%", "Realized Default": "24.25%", "Approval (25% Cutoff)": 73.72, "Parity Ratio": 1.21, "80% Rule Compliance": "Compliant"},
-            {"State": "State 9", "Sample N": 1893, "Portfolio Share": "5.4%", "Mean PD": "24.35%", "Realized Default": "26.36%", "Approval (25% Cutoff)": 52.98, "Parity Ratio": 0.87, "80% Rule Compliance": "Compliant"},
-            {"State": "State 8", "Sample N": 1827, "Portfolio Share": "5.2%", "Mean PD": "22.90%", "Realized Default": "28.90%", "Approval (25% Cutoff)": 59.77, "Parity Ratio": 0.98, "80% Rule Compliance": "Compliant"},
-            {"State": "State 14", "Sample N": 1433, "Portfolio Share": "4.1%", "Mean PD": "25.33%", "Realized Default": "31.75%", "Approval (25% Cutoff)": 41.87, "Parity Ratio": 0.69, "80% Rule Compliance": "Fails 80% Rule"},
-            {"State": "State 1", "Sample N": 1168, "Portfolio Share": "3.3%", "Mean PD": "20.61%", "Realized Default": "22.52%", "Approval (25% Cutoff)": 74.23, "Parity Ratio": 1.22, "80% Rule Compliance": "Compliant"},
-            {"State": "State 11", "Sample N": 964, "Portfolio Share": "2.8%", "Mean PD": "25.44%", "Realized Default": "21.27%", "Approval (25% Cutoff)": 47.82, "Parity Ratio": 0.79, "80% Rule Compliance": "Fails 80% Rule"},
-            {"State": "State 15", "Sample N": 953, "Portfolio Share": "2.7%", "Mean PD": "26.51%", "Realized Default": "26.97%", "Approval (25% Cutoff)": 41.03, "Parity Ratio": 0.68, "80% Rule Compliance": "Fails 80% Rule"},
-            {"State": "State 7", "Sample N": 797, "Portfolio Share": "2.3%", "Mean PD": "22.89%", "Realized Default": "25.22%", "Approval (25% Cutoff)": 61.48, "Parity Ratio": 1.01, "80% Rule Compliance": "Compliant"},
-            {"State": "State 17", "Sample N": 778, "Portfolio Share": "2.2%", "Mean PD": "24.92%", "Realized Default": "29.82%", "Approval (25% Cutoff)": 45.37, "Parity Ratio": 0.75, "80% Rule Compliance": "Fails 80% Rule"},
-            {"State": "State 18", "Sample N": 702, "Portfolio Share": "2.0%", "Mean PD": "27.97%", "Realized Default": "26.92%", "Approval (25% Cutoff)": 33.76, "Parity Ratio": 0.56, "80% Rule Compliance": "Fails 80% Rule"},
-            {"State": "State 2", "Sample N": 577, "Portfolio Share": "1.6%", "Mean PD": "21.02%", "Realized Default": "33.62%", "Approval (25% Cutoff)": 75.56, "Parity Ratio": 1.24, "80% Rule Compliance": "Compliant"},
-            {"State": "State 10", "Sample N": 481, "Portfolio Share": "1.4%", "Mean PD": "23.04%", "Realized Default": "22.45%", "Approval (25% Cutoff)": 61.12, "Parity Ratio": 1.01, "80% Rule Compliance": "Compliant"},
-            {"State": "State 16", "Sample N": 422, "Portfolio Share": "1.2%", "Mean PD": "27.61%", "Realized Default": "23.46%", "Approval (25% Cutoff)": 35.78, "Parity Ratio": 0.59, "80% Rule Compliance": "Fails 80% Rule"},
-            {"State": "State 12", "Sample N": 351, "Portfolio Share": "1.0%", "Mean PD": "21.49%", "Realized Default": "38.18%", "Approval (25% Cutoff)": 74.36, "Parity Ratio": 1.22, "80% Rule Compliance": "Compliant"}
-        ]
-        s_df = pd.DataFrame(state_records)
-        
-        fig_st = px.bar(
-            s_df,
-            x='Parity Ratio',
-            y='State',
-            orientation='h',
-            color='80% Rule Compliance',
-            color_discrete_map={'Compliant': '#2563EB', 'Fails 80% Rule': '#DC2626'},
-            title="Selection Parity Ratio by State (Moderate 25% Cutoff, N >= 150)"
-        )
-        fig_st.add_vline(x=1.0, line_dash="dash", line_color="#475569", annotation_text="Parity Baseline (1.00)")
-        fig_st.add_vline(x=0.8, line_dash="dot", line_color="#DC2626", annotation_text="80% Disparate Impact (0.80)")
-        fig_st.update_layout(get_chart_layout(height=450))
-        st.plotly_chart(fig_st, use_container_width=True)
-        st.dataframe(s_df, hide_index=True, use_container_width=True)
-
-    with tab4:
-        st.markdown("##### **4. Covariate Stability vs. Verified Concept Drift**")
-        st.markdown("""
-        - **Covariate Stability:** Key borrower attributes (`PERFORM_CNS.SCORE`, `ltv`, tradelines) demonstrated high temporal stability ($\text{PSI} < 0.012$). `asset_cost` shifted moderately ($\text{PSI} = 0.1896$) but has near-zero correlation with default ($r = 0.014$).
-        - **Outcome Drift:** Default rates rose across *all* borrower segments in late October (Super-Prime default rate rose from 9.98% to 15.36%).
-        - **Operational Non-Processing Dates:** Zero-volume disbursal days matched verified Indian holidays (Aug 15 Independence Day, Oct 2 Gandhi Jayanti, and clearing weekends).
-        """)
-
-# =============================================================================
-# VIEW 2: POLICY & CUTOFF SIMULATOR (FIXED DUAL-AXIS CHART)
-# =============================================================================
+    # =============================================================================
+    # VIEW 2: POLICY & CUTOFF SIMULATOR (FIXED DUAL-AXIS CHART)
+    # =============================================================================
 elif view_mode == "⚖️ Policy & Cutoff Simulator":
     st.markdown("### **Interactive Lending Policy & Threshold Simulator**")
     st.caption("Simulate portfolio approval volume, realized default rates, and expected loss scenario ranges under adjustable PD thresholds.")
@@ -609,7 +629,7 @@ elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
             in_disb = st.number_input("Disbursed Amount (₹)", value=u_disb, step=5000)
             in_asset = st.number_input("Asset Cost (₹)", value=u_asset, step=5000)
         with f2:
-            in_ltv = st.number_input("Loan-to-Value (LTV %)", value=float(u_ltv), step=1.0)
+            in_ltv = st.number_input("Loan-to-Value (LTV %)", value=float(u_ltv), min_value=0.0, max_value=100.0, step=1.0)
             in_score = st.number_input("Bureau Score (0–900)", value=u_score, min_value=0, max_value=900, step=10)
         with f3:
             in_emp = st.selectbox("Employment Stability", ["Salaried", "Self employed", "Unknown"], index=0 if u_emp=="Salaried" else 1)
@@ -643,7 +663,13 @@ elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
         'manufacturer_id': 45
     }
 
-    res = score_single_applicant(eval_record)
+    st.caption("Illustrative scenario. Birth date, loan date, account history, balances and ID flags are assumed. Unspecified instalments and secondary accounts are zero.")
+    eval_record.update(dict.fromkeys([
+        'SEC.ACTIVE.ACCTS', 'SEC.OVERDUE.ACCTS', 'SEC.CURRENT.BALANCE',
+        'SEC.SANCTIONED.AMOUNT', 'SEC.DISBURSED.AMOUNT', 'PRIMARY.INSTAL.AMT',
+        'SEC.INSTAL.AMT', 'NEW.ACCTS.IN.LAST.SIX.MONTHS', 'PAN_flag', 'VoterID_flag'
+    ], 0))
+    res = score_single_applicant(eval_record, model=model)
 
     st.markdown("<br>", unsafe_allow_html=True)
     st.markdown("##### **2. Underwriting Intelligence & Decision Output**")
