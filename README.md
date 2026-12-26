@@ -1,5 +1,65 @@
 # Vehicle Loan Credit Risk & Lending Decision Framework
 
+## Reproduce the analysis
+
+Run `python -m unittest` for all tests and `python drift.py` for the
+retrospective audit. Start the dashboard as described below. The loan
+assumptions in the sidebar apply to Lending economics and the single-loan
+view. The old cutoff simulator and the API fields policy_decision and
+loss_estimation are historical benchmarks. Read economic_scenario for the
+new results. No XGBoost dependency in these paths.
+
+### Why calibration was left unchanged
+
+Between 17–24 and 25–31 October 2018 the observed event rate rose 4.14
+percentage points. Reweighting the earlier bureau group rates to the later
+group shares accounts for 0.21 points and the remaining 3.93 comes from
+within-band differences. LTV and employment mix alone account for -0.05
+and +0.11 points respectively. These are separate decompositions and cannot
+be summed. Unknown factors may change inside the bands.
+
+The diagnostic holds one earlier LR fixed, trained through 19 September.
+Compare a frozen 20–26 September sigmoid to one refitted on the preceding
+seven days. Lower Brier is better.
+
+| October week | Frozen | Rolling |
+|---|---:|---:|
+| 4–10 | 0.167987 | 0.166702 |
+| 11–17 | 0.161100 | 0.159984 |
+| 18–24 | 0.168703 | 0.166751 |
+| 25–31 | 0.192792 | 0.187479 |
+
+The current later-fitted model scored 0.187436 on the last week. This
+comparison uses different training windows. The CSV lacks outcome timestamps,
+so immediate prior-week labels could be unavailable at scoring time. Do
+not interpret these as deployable backtest results.
+
+### Lending assumptions and limitations
+
+Defaults are illustrative. Annual nominal lending rate 18%, funding 9%,
+24 monthly payments in arrears, INR 1,000 upfront cost. Assume half of
+positive events follow a loss path (50% principal severity, recovery in
+month 6, no instalments). All other loans pay on time. No subsequent losses
+among non-events, prepayments, taxes or capital charges are modelled.
+This simplifying bridge to lifetime cash flows cannot be learned from
+these records. The principal loss is a memo item and is not subtracted twice.
+
+With q = event probability times loss-path fraction, scenario NPV equals
+(1-q) times PV of full payments plus q times PV of recovery less principal
+and upfront cost. Discount at monthly funding cost. Break-even solves
+NPV = 0 for event probability, independent of the illustrative 25% cap.
+Negative base NPV or risk above cap means decline. Otherwise require both
+base and adverse NPV positive for approval. Review the remainder, treating
+amounts within half a paisa of zero as zero.
+
+Adverse and severe multiply event risk by 1.25 and 1.5, increase severity by
+10 and 20 points, and funding by 2 and 4 points. Pools remain fixed.
+On the 37,512 later disbursements, 2,271 met the approval rule, 19,308 went
+to review and 15,933 would be declined. Approved-pool NPV was INR 52.00 lakh,
+11.75 lakh and -29.93 lakh respectively across base, adverse and severe.
+These are scenario results on historically funded loans. They do not estimate
+actual profits, approval rates on all applications or optimal lending terms.
+
 ## Shared pipeline on this branch
 
 Run `python -m unittest test_risk_pipeline` on synthetic fixtures.

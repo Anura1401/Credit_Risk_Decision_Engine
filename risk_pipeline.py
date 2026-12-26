@@ -134,13 +134,29 @@ class RiskModel:
         return build_lr_features(engineer(raw), self.scaler).reindex(columns=self.columns, fill_value=0)
 
     def predict(self, raw):
-        scores = self.lr.predict_proba(self.matrix(raw))[:, 1]
+        return self.score_features(engineer(raw))
+
+    def score_features(self, df):
+        matrix = build_lr_features(df, self.scaler).reindex(columns=self.columns, fill_value=0)
+        scores = self.lr.predict_proba(matrix)[:, 1]
         return self.platt.predict_proba(scores.reshape(-1, 1))[:, 1]
 
 
-def train(raw):
+def train(raw, *, return_validation=False):
     df = engineer(raw.reset_index(drop=True))
     train_df, val_df, test_df = (df.loc[idx].copy() for idx in split_dates(df))
+    model = fit_period(train_df, val_df)
+    test_df['calibrated_pd'] = model.score_features(test_df)
+    test_df['ead'] = test_df['disbursed_amount']
+    if return_validation:
+        val_df['calibrated_pd'] = model.score_features(val_df)
+        return model, test_df, val_df
+    return model, test_df
+
+
+def fit_period(train_df, val_df):
+    if train_df.parsed_disbursal.max() >= val_df.parsed_disbursal.min():
+        raise ValueError("Training and calibration dates overlap")
     scaler = StandardScaler().fit(train_df[continuous_features])
     x = build_lr_features(train_df, scaler)
     val = build_lr_features(val_df, scaler).reindex(columns=x.columns, fill_value=0)
@@ -148,10 +164,7 @@ def train(raw):
     lr.fit(x, train_df['loan_default'])
     scores = lr.predict_proba(val)[:, 1]
     platt = LogisticRegression(C=1e5).fit(scores.reshape(-1, 1), val_df['loan_default'])
-    model = RiskModel(scaler, x.columns.tolist(), lr, platt)
-    test_df['calibrated_pd'] = model.predict(test_df)
-    test_df['ead'] = test_df['disbursed_amount']
-    return model, test_df
+    return RiskModel(scaler, x.columns.tolist(), lr, platt)
 
 
 def policy_grid(test_df):

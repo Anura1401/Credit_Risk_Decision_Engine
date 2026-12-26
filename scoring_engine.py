@@ -3,6 +3,7 @@ import os
 from functools import lru_cache
 import pandas as pd
 from risk_pipeline import train
+from economics import Terms, assess
 
 
 @lru_cache(maxsize=1)
@@ -10,7 +11,7 @@ def load_or_train_pipeline():
     return train(pd.read_csv(os.environ.get('LTFS_CSV', 'train_LTFS.csv')))[0]
 
 
-def score_single_applicant(applicant_data, t1_approve=0.19, t2_reject=0.25, *, model=None):
+def score_single_applicant(applicant_data, t1_approve=0.19, t2_reject=0.25, *, model=None, terms=None):
     """Score a complete LTFS row. Both thresholds are illustrative."""
     if not 0 <= t1_approve <= t2_reject <= 1:
         raise ValueError('Invalid decision thresholds')
@@ -91,6 +92,8 @@ def score_single_applicant(applicant_data, t1_approve=0.19, t2_reject=0.25, *, m
             },
             'expected_loss_range_formatted': f"INR {el_opt:,.2f} – INR {el_str:,.2f} (Base Case: INR {el_base:,.2f})"
         },
+        'economic_scenario': assess(ead, calibrated_pd, terms or Terms()),
+        # Legacy PD-only benchmark retained for existing callers.
         'policy_decision': {
             'decision': decision,
             'decision_zone': decision_zone,
@@ -114,6 +117,6 @@ def score_single_applicant(applicant_data, t1_approve=0.19, t2_reject=0.25, *, m
         'governance_limitations': {
             'calibration_residual_note': 'Check out-of-time calibration before interpreting loss scenarios.',
             'fair_lending_note': 'State is a categorical predictor. Audit geographic disparities separately.',
-            'profit_exclusion_compliance': 'Revenue and profit are not estimated.'
+            'scope': 'Illustrative terms only. No observed profit or lifetime loss data.'
         }
     }

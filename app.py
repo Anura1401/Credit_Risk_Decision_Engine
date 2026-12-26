@@ -197,19 +197,21 @@ st.markdown("""
 # 2. DATA LOADING (CACHED)
 # -----------------------------------------------------------------------------
 from risk_pipeline import train, policy_grid
+from economics import Terms, schedule, portfolio
+from drift import rates, mix_shift, GROUPS, rolling
 
 
 @st.cache_resource
 def load_app_data(csv_path, modified_ns):
-    model, test = train(pd.read_csv(csv_path))
-    return model, test, policy_grid(test)
+    model, test, val = train(pd.read_csv(csv_path), return_validation=True)
+    return model, test, policy_grid(test), val
 
 
 csv_path = os.environ.get('LTFS_CSV', 'train_LTFS.csv')
 if not os.path.exists(csv_path):
     st.error('Place train_LTFS.csv in the project directory to rebuild the shared model. Legacy scores are incompatible.')
     st.stop()
-model, test_df, policy_df = load_app_data(csv_path, os.stat(csv_path).st_mtime_ns)
+model, test_df, policy_df, val_df = load_app_data(csv_path, os.stat(csv_path).st_mtime_ns)
 from sklearn.metrics import roc_auc_score, brier_score_loss
 observed = test_df.loan_default
 predicted = test_df.calibrated_pd
@@ -225,7 +227,7 @@ st.markdown("""
     <div style='display: flex; gap: 0.5rem; align-items: center;'>
         <span class='tag-pill'>Champion: Logistic Scorecard</span>
         <span class='tag-pill'>Platt Scaled</span>
-        <span class='status-pill'>Active Production</span>
+        <span class='status-pill'>Research simulation</span>
     </div>
 </div>
 """, unsafe_allow_html=True)
@@ -239,6 +241,7 @@ with st.sidebar:
         "Select Workspace:",
         [
             "📊 Portfolio Overview & Governance",
+            "Lending economics",
             "⚖️ Policy & Cutoff Simulator",
             "🔍 Single-Applicant Underwriting Lookup"
         ],
@@ -253,6 +256,17 @@ with st.sidebar:
     
     st.markdown("---")
     st.caption("Research simulation. Loss scenarios assume recovery rates.")
+
+    with st.expander("Loan assumptions · illustrative"):
+        rate_input = st.number_input("Annual lending rate (%)", 0., 100., 18.)
+        funding = st.number_input("Annual funding rate (%)", 0., 100., 9.)
+        months = st.number_input("Term in months", 1, 360, 24)
+        cost = st.number_input("Upfront cost per loan (INR)", 0., 1000000., 1000.)
+        conversion = st.number_input("Events leading to loss path (%)", 0., 100., 50.)
+        lgd = st.number_input("Loss severity on loss path (%)", 0., 100., 50.)
+        delay = st.number_input("Recovery month", 1, 360, 6)
+        cap = st.number_input("Event risk cap (%)", 0., 100., 25.)
+    terms = Terms(rate_input/100, funding/100, months, cost, lgd/100, conversion/100, delay, cap/100)
 
 # Universal Plotly Theme Helper
 def get_chart_layout(title="", height=350):
@@ -288,6 +302,17 @@ if view_mode == "📊 Portfolio Overview & Governance":
     st.plotly_chart(px.line(audit, x=audit.index, y=["predicted", "observed"], markers=True, labels={"index": "Risk group", "value": "Event rate"}))
     st.dataframe(audit)
     st.caption("Groups run from lowest to highest predicted risk. The event is the dataset label, not a measured lifetime loss.")
+    st.subheader("Where did risk change?")
+    st.caption("Calibration period versus test period. Gap = observed minus predicted in percentage points.")
+    key = st.selectbox("Group by", GROUPS)
+    shift = mix_shift(val_df, test_df, key)
+    st.write(f"Change in group shares {shift['mix_pp']:+.2f} pp · Change within groups {shift['within_pp']:+.2f} pp")
+    st.caption(f"Shared groups cover {shift['earlier_coverage']:.1%} and {shift['later_coverage']:.1%} of each period. This comparison does not establish cause.")
+    st.dataframe(rates(test_df, key))
+    st.dataframe(rates(test_df, 'parsed_disbursal'))
+    st.caption("Weekly recalibration is a retrospective check. Repayment outcome availability dates are missing.")
+    if st.button("Compare frozen and prior-week calibration"):
+        st.dataframe(rolling(pd.read_csv(csv_path)))
     with st.expander("Archived analysis from the previous model"):
         st.warning("All figures and conclusions below refer to the earlier split and model. They do not evaluate this refit.")
         st.markdown("### **Portfolio Risk & Model Governance Overview**")
@@ -452,7 +477,20 @@ if view_mode == "📊 Portfolio Overview & Governance":
     # =============================================================================
     # VIEW 2: POLICY & CUTOFF SIMULATOR (FIXED DUAL-AXIS CHART)
     # =============================================================================
+elif view_mode == "Lending economics":
+    st.subheader("Portfolio stress test")
+    st.write("Change loan assumptions in the sidebar. Each row keeps the same borrowers across scenarios.")
+    st.warning("Hypothetical terms on historically disbursed loans. The dataset does not measure lifetime losses or profit.")
+    pools = portfolio(test_df.ead, predicted, terms)
+    st.dataframe(pools.style.format(precision=0, thousands=","))
+    st.caption("Review and decline rows show what those pools would be worth if funded. Only the Approve row counts as automatically funded.")
+    st.write("Decline above the risk cap or at negative base NPV. Approve only with positive base and adverse NPV. Review the remainder.")
+    st.write("Adverse multiplies event probability by 1.25 and adds 10 percentage points to severity and 2 to funding. Severe uses 1.5, 20 and 4. Rates are capped at 100%.")
+    st.caption("Cash flows use the funding rate as the discount rate. Performing loans pay monthly. Loss cases pay only the assumed recovery. The upfront cost is charged once.")
+    st.caption("Open the single-applicant view to inspect an amortisation schedule and break-even probability.")
+
 elif view_mode == "⚖️ Policy & Cutoff Simulator":
+    st.info("Legacy cutoff benchmark only. Use Lending economics for cash-flow decisions.")
     st.markdown("### **Interactive Lending Policy & Threshold Simulator**")
     st.caption("Simulate portfolio approval volume, realized default rates, and expected loss scenario ranges under adjustable PD thresholds.")
 
@@ -626,8 +664,8 @@ elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
         st.markdown("###### **Borrower Financial & Bureau Dossier**")
         f1, f2, f3, f4 = st.columns(4)
         with f1:
-            in_disb = st.number_input("Disbursed Amount (₹)", value=u_disb, step=5000)
-            in_asset = st.number_input("Asset Cost (₹)", value=u_asset, step=5000)
+            in_disb = st.number_input("Disbursed Amount (₹)", min_value=1, value=u_disb, step=5000)
+            in_asset = st.number_input("Asset Cost (₹)", min_value=1, value=u_asset, step=5000)
         with f2:
             in_ltv = st.number_input("Loan-to-Value (LTV %)", value=float(u_ltv), min_value=0.0, max_value=100.0, step=1.0)
             in_score = st.number_input("Bureau Score (0–900)", value=u_score, min_value=0, max_value=900, step=10)
@@ -666,37 +704,15 @@ elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
         'SEC.ACTIVE.ACCTS', 'SEC.OVERDUE.ACCTS',
         'SEC.SANCTIONED.AMOUNT', 'SEC.DISBURSED.AMOUNT', 'PRIMARY.INSTAL.AMT',
     ], 0))
-    res = score_single_applicant(eval_record, model=model)
+    res = score_single_applicant(eval_record, model=model, terms=terms)
 
     st.markdown("<br>", unsafe_allow_html=True)
     st.markdown("##### **2. Underwriting Intelligence & Decision Output**")
 
-    # Clean Decision Banner
-    dec = res['policy_decision']['decision']
-    if dec == 'Auto-Approve':
-        st.markdown(f"""
-        <div class='banner-approve'>
-            <div class='banner-title'>✅ DECISION: {dec.upper()}</div>
-            <div class='banner-sub'>{res['policy_decision']['zone_description']}</div>
-        </div>
-        """, unsafe_allow_html=True)
-    elif 'Manual Review' in dec:
-        st.markdown(f"""
-        <div class='banner-review'>
-            <div class='banner-title'>⚠️ DECISION: {dec.upper()}</div>
-            <div class='banner-sub'>{res['policy_decision']['zone_description']}</div>
-        </div>
-        """, unsafe_allow_html=True)
-    else:
-        st.markdown(f"""
-        <div class='banner-reject'>
-            <div class='banner-title'>⛔ DECISION: {dec.upper()}</div>
-            <div class='banner-sub'>{res['policy_decision']['zone_description']}</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-
+    result = res['economic_scenario']
+    base = result['scenarios']['Base']
+    st.subheader(f"{result['decision']} · {result['reason']}")
+    st.caption("Illustrative scenario using sidebar terms. This event model has no measured lifetime loss data.")
     # Applicant Metric Cards
     m1, m2, m3, m4 = st.columns(4)
     with m1:
@@ -707,32 +723,17 @@ elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
             <div class='card-kpi-sub'>Raw Score: {res['credit_risk_assessment']['raw_model_score_pct']}</div>
         </div>
         """, unsafe_allow_html=True)
-    with m2:
-        st.markdown(f"""
-        <div class='card-kpi'>
-            <div class='card-kpi-label'><span>Risk Tier</span> <span>🏷️</span></div>
-            <div class='card-kpi-value'>{res['credit_risk_assessment']['risk_segment']}</div>
-            <div class='card-kpi-sub'>Unified Governance Tier</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with m3:
-        st.markdown(f"""
-        <div class='card-kpi'>
-            <div class='card-kpi-label'><span>Exposure (EAD)</span> <span>💰</span></div>
-            <div class='card-kpi-value'>₹{res['loss_estimation']['ead_inr']:,.0f}</div>
-            <div class='card-kpi-sub'>Disbursed Principal</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with m4:
-        st.markdown(f"""
-        <div class='card-kpi'>
-            <div class='card-kpi-label'><span>Base Expected Loss</span> <span>🛡️</span></div>
-            <div class='card-kpi-value' style='color: #7C3AED;'>₹{res['loss_estimation']['expected_loss_range_inr']['base_case_lgd_50']:,.2f}</div>
-            <div class='card-kpi-sub'>Range: ₹{res['loss_estimation']['expected_loss_range_inr']['optimistic_lgd_30']:,.0f}–{res['loss_estimation']['expected_loss_range_inr']['stressed_lgd_65']:,.0f}</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    st.markdown("<br>", unsafe_allow_html=True)
+    m2.metric("Base NPV", f"₹{base['npv']:,.0f}")
+    m3.metric("Monthly payment", f"₹{base['emi']:,.0f}")
+    be = result['break_even_event']
+    m4.metric("Break-even event risk", f"{be:.2%}" if be is not None else "No unique cutoff")
+    st.dataframe(pd.DataFrame(result['scenarios']).T)
+    st.caption("Event and loss probability are fractions. All cash amounts are INR. The loss path receives recovery only. Other loans make every payment.")
+    with st.expander("Monthly amortisation and discounted cash flows"):
+        flows = schedule(in_disb, base['event'], terms)
+        st.caption("Interest, principal and balance show the performing loan. Expected cash combines both paths.")
+        st.dataframe(flows.round(2), hide_index=True)
+        st.download_button("Download schedule", flows.to_csv(index=False), "loan_schedule.csv")
 
     # Feature Contribution Chart
     st.markdown("##### **3. Linear Odds-Ratio Risk Decomposition ($w_i \\cdot z_i$)**")
