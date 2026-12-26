@@ -50,6 +50,12 @@ class PipelineTests(unittest.TestCase):
         _, other = train(self.raw)
         np.testing.assert_allclose(other.calibrated_pd, self.test.calibrated_pd)
 
+    def test_explanations_match_calibrated_scores(self):
+        matrix = self.model.matrix(self.test)
+        odds = self.model.contributions(matrix).sum(axis=1)
+        np.testing.assert_allclose(1 / (1 + np.exp(-odds)),
+                                   self.model.predict_matrix(matrix), atol=1e-5)
+
     def test_categories(self):
         self.raw.loc[0:2,'ltv'] = [60, 80, 100]
         df = engineer(self.raw)

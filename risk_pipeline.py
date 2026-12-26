@@ -1,6 +1,7 @@
 """Shared LTFS feature contract for policy simulation and individual scoring."""
 from dataclasses import dataclass
 import re
+from xgboost import XGBClassifier, DMatrix
 
 import numpy as np
 import pandas as pd
@@ -130,15 +131,27 @@ def build_lr_features(data_df, scaler):
 class RiskModel:
     scaler: StandardScaler
     columns: list
-    lr: LogisticRegression
+    tree: XGBClassifier
     platt: LogisticRegression
 
     def matrix(self, raw):
         return build_lr_features(engineer(raw), self.scaler).reindex(columns=self.columns, fill_value=0)
 
+    def predict_matrix(self, matrix):
+        margins = self.tree.predict(matrix.to_numpy(), output_margin=True)
+        return self.platt.predict_proba(margins.reshape(-1, 1))[:, 1]
+
     def predict(self, raw):
-        scores = self.lr.predict_proba(self.matrix(raw))[:, 1]
-        return self.platt.predict_proba(scores.reshape(-1, 1))[:, 1]
+        return self.predict_matrix(self.matrix(raw))
+
+    def contributions(self, matrix):
+        """Last column is the intercept. Rows sum to calibrated log odds."""
+        values = self.tree.get_booster().predict(
+            DMatrix(matrix.to_numpy(), nthread=2), pred_contribs=True
+        ).astype(float)
+        values *= self.platt.coef_[0, 0]
+        values[:, -1] += self.platt.intercept_[0]
+        return values
 
 
 def train(raw):
@@ -147,11 +160,12 @@ def train(raw):
     scaler = StandardScaler().fit(train_df[continuous_features])
     x = build_lr_features(train_df, scaler)
     val = build_lr_features(val_df, scaler).reindex(columns=x.columns, fill_value=0)
-    lr = LogisticRegression(class_weight='balanced', max_iter=1000, random_state=42)
-    lr.fit(x, train_df['loan_default'])
-    scores = lr.predict_proba(val)[:, 1]
+    tree = XGBClassifier(n_estimators=150, max_depth=4, learning_rate=0.07,
+                         n_jobs=3, random_state=42)
+    tree.fit(x.to_numpy(), train_df['loan_default'])
+    scores = tree.predict(val.to_numpy(), output_margin=True)
     platt = LogisticRegression(C=1e5).fit(scores.reshape(-1, 1), val_df['loan_default'])
-    model = RiskModel(scaler, x.columns.tolist(), lr, platt)
+    model = RiskModel(scaler, x.columns.tolist(), tree, platt)
     test_df['calibrated_pd'] = model.predict(test_df)
     test_df['ead'] = test_df['disbursed_amount']
     return model, test_df

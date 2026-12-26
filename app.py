@@ -223,7 +223,7 @@ st.markdown("""
         <span>🛡️</span> <b>Credit Risk Decision Engine</b> <span style='font-size: 0.85rem; font-weight: 400; opacity: 0.7;'>| LTFS Vehicle Portfolio (N = 233,154)</span>
     </div>
     <div style='display: flex; gap: 0.5rem; align-items: center;'>
-        <span class='tag-pill'>Champion: Logistic Scorecard</span>
+        <span class='tag-pill'>XGBoost</span>
         <span class='tag-pill'>Platt Scaled</span>
         <span class='status-pill'>Active Production</span>
     </div>
@@ -247,7 +247,7 @@ with st.sidebar:
     
     st.markdown("---")
     st.markdown("### 📋 **Model Governance**")
-    st.caption("**Champion Model:** Balanced Logistic Regression")
+    st.caption("**Champion Model:** XGBoost with sigmoid calibration")
     st.caption(f"ROC-AUC {roc_auc_score(observed, predicted):.4f} · Brier {brier_score_loss(observed, predicted):.4f}")
     st.caption("**Recovery Scenarios:** 30% (Opt), 50% (Base), 65% (Stress)")
     
@@ -600,7 +600,7 @@ elif view_mode == "⚖️ Policy & Cutoff Simulator":
 # =============================================================================
 elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
     st.markdown("### **Single-Applicant Underwriting Decision Lookup**")
-    st.caption("Real-time credit evaluation, calibrated default probability, loss scenario ranges, and linear risk driver decomposition.")
+    st.caption("Real-time credit evaluation, calibrated default probability, loss scenario ranges, and TreeSHAP contributions.")
 
     st.markdown("##### **1. Select Sample Profile or Enter Custom Attributes**")
     archetype = st.selectbox(
@@ -738,10 +738,10 @@ elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
     st.markdown("<br>", unsafe_allow_html=True)
 
     # Feature Contribution Chart
-    st.markdown("##### **3. Linear Odds-Ratio Risk Decomposition ($w_i \\cdot z_i$)**")
-    inc_df = pd.DataFrame(res['top_risk_drivers']['risk_increasing_factors'])
+    st.markdown("##### **3. Contributions to calibrated log odds (TreeSHAP)**")
+    inc_df = pd.DataFrame(res['top_risk_drivers']['risk_increasing_factors'], columns=['feature', 'contribution_score'])
     inc_df['Direction'] = 'Risk Escalator (Increasing PD)'
-    dec_df = pd.DataFrame(res['top_risk_drivers']['risk_decreasing_factors'])
+    dec_df = pd.DataFrame(res['top_risk_drivers']['risk_decreasing_factors'], columns=['feature', 'contribution_score'])
     dec_df['Direction'] = 'Risk Mitigator (Decreasing PD)'
     driver_df = pd.concat([inc_df, dec_df]).sort_values('contribution_score', ascending=True)
 
@@ -754,7 +754,7 @@ elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
         color_discrete_map={'Risk Escalator (Increasing PD)': '#DC2626', 'Risk Mitigator (Decreasing PD)': '#059669'},
         title="Top Feature Contributions to Log-Odds"
     )
-    fig_waterfall.update_layout(get_chart_layout(height=320), yaxis_title="Feature Name", xaxis_title="Contribution Score (w_i · z_i)")
+    fig_waterfall.update_layout(get_chart_layout(height=320), yaxis_title="Feature Name", xaxis_title="Contribution to calibrated log odds")
     st.plotly_chart(fig_waterfall, use_container_width=True)
 
     # Disclaimers

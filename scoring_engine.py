@@ -17,11 +17,8 @@ def score_single_applicant(applicant_data, t1_approve=0.19, t2_reject=0.25, *, m
     if model is None:
         model = load_or_train_pipeline()
     matrix = model.matrix(pd.DataFrame([applicant_data]))
-    lr_model = model.lr
-    feature_cols = model.columns
-    x_scaled = matrix.to_numpy()
-    raw_score = float(lr_model.predict_proba(matrix)[0, 1])
-    calibrated_pd = float(model.platt.predict_proba([[raw_score]])[0, 1])
+    raw_score = float(model.tree.predict_proba(matrix.to_numpy())[0, 1])
+    calibrated_pd = float(model.predict_matrix(matrix)[0])
     ead = float(applicant_data['disbursed_amount'])
 
     # Expected Loss Scenarios (30%, 50%, 65% LGD)
@@ -46,24 +43,16 @@ def score_single_applicant(applicant_data, t1_approve=0.19, t2_reject=0.25, *, m
         decision_zone = 3
         zone_description = f'Zone 3: Auto-Reject / Sub-Prime (Calibrated PD {calibrated_pd:.2%} > {t2_reject:.1%})'
 
-    # Top Risk Drivers (Contributions = w_i * z_i)
-    coefs = lr_model.coef_[0]
-    scaled_vals = x_scaled[0]
-    contributions = coefs * scaled_vals
-
-    driver_df = pd.DataFrame({
-        'feature': feature_cols,
-        'contribution': contributions,
-        'scaled_value': scaled_vals,
-        'weight': coefs
-    }).sort_values('contribution', ascending=False)
-
-    top_risk_increasing = driver_df.head(3).to_dict(orient='records')
-    top_risk_decreasing = driver_df.tail(3).sort_values('contribution', ascending=True).to_dict(orient='records')
-
-    # State feature check
-    state_id_val = int(applicant_data.get('State_ID', 4))
-    state_effect = driver_df.loc[driver_df.feature == f'state_{state_id_val}', 'contribution'].sum()
+    # TreeSHAP includes contributions from inactive indicators too.
+    effects = pd.Series(model.contributions(matrix)[0, :-1], index=model.columns)
+    states = effects.index.str.startswith('state_')
+    state_effect = effects[states].sum()
+    effects = effects[~states].copy()
+    effects['State_ID'] = state_effect
+    state_id_val = int(applicant_data['State_ID'])
+    driver_df = effects.rename_axis('feature').reset_index(name='contribution')
+    top_risk_increasing = driver_df[driver_df.contribution > 0].nlargest(3, 'contribution').to_dict('records')
+    top_risk_decreasing = driver_df[driver_df.contribution < 0].nsmallest(3, 'contribution').to_dict('records')
 
     return {
         'applicant_summary': {
@@ -79,7 +68,7 @@ def score_single_applicant(applicant_data, t1_approve=0.19, t2_reject=0.25, *, m
             'calibrated_pd_pct': f"{calibrated_pd * 100:.2f}%",
             'raw_model_score_pct': f"{raw_score * 100:.2f}%",
             'risk_segment': risk_segment,
-            'calibration_method': 'Platt Scaling (Logistic Regression on untouched validation holdout)'
+            'calibration_method': 'Platt Scaling (sigmoid on tree margins from the calibration period)'
         },
         'loss_estimation': {
             'ead_inr': ead,

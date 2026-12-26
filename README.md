@@ -2,7 +2,7 @@
 
 ## Shared pipeline on this branch
 
-Run `python -m unittest test_risk_pipeline` on synthetic fixtures.
+The scoring path requires XGBoost (tested with 3.4.1). Run `python -m unittest test_risk_pipeline` on synthetic fixtures.
 For a full run, put the original LTFS training CSV at `train_LTFS.csv` or set
 `LTFS_CSV` to its path. Keep the data local. Run `streamlit run app.py` or
 `python stage10_policy_simulation.py`. A deployment with only old Parquet
@@ -13,14 +13,34 @@ Stage 10 and the dashboard use risk_pipeline.py. The dashboard shares one
 fitted model between portfolio and applicant views. Pass a complete LTFS
 row to score_single_applicant or use the illustrative form, which assumes
 unobserved account details. State IDs are categorical. Unseen states have
-zero state contribution. Continuous scaling and category columns come from
+all state indicators off. TreeSHAP contributions include inactive indicators. Continuous scaling and category columns come from
 training only. The next date block fits the probability calibration.
 Whole days stay together. This does not establish that labels would already
 be available by the next block or that every field is known at application.
 
-Local check on 233,154 rows, held out 25–31 October 2018 (37,512 loans):
-ROC-AUC 0.6259, Brier 0.1876, mean prediction 23.11%, observed 26.28%.
-The model underestimates the event rate by 3.17 percentage points.
+## Model check
+
+The same feature matrix feeds 150 depth-4 trees (learning rate 0.07).
+A sigmoid fitted on the next block of raw tree margins maps them to probabilities.
+Feature explanations are TreeSHAP values in calibrated log odds, with state
+indicators grouped. The intercept is excluded from the top drivers.
+
+Each earlier week uses all rows before its preceding seven-day calibration
+window for fitting. The last row uses the existing split (fit through 16 Oct,
+calibrate 17–24 Oct). All dates are October 2018. The baseline is balanced
+logistic regression with a sigmoid on probabilities.
+
+| Evaluation | Baseline AUC | Tree AUC | Baseline Brier | Tree Brier |
+|---|---:|---:|---:|---:|
+| 4–10 | 0.6283 | 0.6390 | 0.16700 | 0.16582 |
+| 11–17 | 0.6363 | 0.6476 | 0.16019 | 0.15909 |
+| 18–24 | 0.6284 | 0.6372 | 0.16671 | 0.16582 |
+| 25–31 (previously examined) | 0.6259 | 0.6368 | 0.18759 | 0.18614 |
+
+Local check on 233,154 rows. In the last week (37,512 loans) the mean
+prediction was 23.13% and observed incidence was 26.28%, a 3.15 percentage
+point gap. Earlier weekly gaps varied in sign. No offset was fitted to these
+evaluation labels. Prior logistic thresholds remain illustrative only.
 The short test window and prior exploration limit generalisation. LGDs and
 loan decisions are scenarios. No lifetime loss or profitability is observed.
 
