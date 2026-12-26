@@ -659,15 +659,12 @@ elif view_mode == "🔍 Single-Applicant Underwriting Lookup":
         'CREDIT.HISTORY.LENGTH': '2yrs 0mon' if in_score > 0 else '0yrs 0mon',
         'Date.of.Birth': '15-05-90',
         'DisbursalDate': '28-10-18',
-        'Aadhar_flag': 1,
-        'manufacturer_id': 45
     }
 
-    st.caption("Illustrative scenario. Birth date, loan date, account history, balances and ID flags are assumed. Unspecified instalments and secondary accounts are zero.")
+    st.caption("Illustrative scenario. Birth date, loan date, account history and balances are assumed. Unspecified instalments and secondary accounts are zero.")
     eval_record.update(dict.fromkeys([
-        'SEC.ACTIVE.ACCTS', 'SEC.OVERDUE.ACCTS', 'SEC.CURRENT.BALANCE',
+        'SEC.ACTIVE.ACCTS', 'SEC.OVERDUE.ACCTS',
         'SEC.SANCTIONED.AMOUNT', 'SEC.DISBURSED.AMOUNT', 'PRIMARY.INSTAL.AMT',
-        'SEC.INSTAL.AMT', 'NEW.ACCTS.IN.LAST.SIX.MONTHS', 'PAN_flag', 'VoterID_flag'
     ], 0))
     res = score_single_applicant(eval_record, model=model)
 

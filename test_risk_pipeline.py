@@ -60,6 +60,24 @@ class PipelineTests(unittest.TestCase):
         self.raw['State_ID'] = 99
         self.assertEqual(self.model.matrix(self.raw).filter(regex='^state_').sum().sum(), 0)
 
+    def test_removed_fields_are_optional(self):
+        trimmed = self.raw.drop(columns=[
+            'Aadhar_flag', 'PAN_flag', 'VoterID_flag', 'SEC.CURRENT.BALANCE',
+            'SEC.INSTAL.AMT', 'NEW.ACCTS.IN.LAST.SIX.MONTHS'
+        ])
+        other, _ = train(trimmed)
+        np.testing.assert_allclose(self.model.predict(self.raw), other.predict(trimmed))
+        for removed in ['overdue_to_active_ratio_scaled', 'has_overdue_with_zero_active',
+                        'PRI_has_negative_balance', 'SEC_has_negative_balance']:
+            self.assertNotIn(removed, other.columns)
+
+    def test_signed_gap_and_raw_exposure(self):
+        self.raw.loc[0, 'PRI.DISBURSED.AMOUNT'] = 100
+        df = engineer(self.raw)
+        self.assertAlmostEqual(df.loc[0, 'log_total_sanc_disb_gap'], -np.log1p(100))
+        self.assertEqual(df.loc[1, 'log_total_sanc_disb_gap'], 0)
+        self.assertEqual(df.loc[0, 'disbursed_amount'], 40000)
+
     def test_policy(self):
         grid = policy_grid(self.test)
         self.assertTrue(grid.Approved_Count.is_monotonic_increasing)

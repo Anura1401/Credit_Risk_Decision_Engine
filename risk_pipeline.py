@@ -38,21 +38,19 @@ def assign_bureau_band(row):
     else: return 'Not Scored'
 
 
-continuous_features = [
-    'disbursed_amount', 'asset_cost', 'ltv', 'age_at_disbursal',
-    'PRI_CURRENT_BALANCE_floored', 'SEC_CURRENT_BALANCE_floored',
-    'total_sanc_disb_gap', 'overdue_to_active_ratio',
-    'credit_history_len_months', 'avg_acct_age_months',
-    'NO.OF_INQUIRIES', 'PRIMARY.INSTAL.AMT', 'SEC.INSTAL.AMT',
-    'DELINQUENT.ACCTS.IN.LAST.SIX.MONTHS', 'NEW.ACCTS.IN.LAST.SIX.MONTHS',
+# Compress long tails without changing the raw amounts used for exposure.
+log_features = [
+    'PRI_CURRENT_BALANCE_floored', 'total_sanc_disb_gap',
+    'credit_history_len_months', 'avg_acct_age_months', 'NO.OF_INQUIRIES',
+    'PRIMARY.INSTAL.AMT', 'DELINQUENT.ACCTS.IN.LAST.SIX.MONTHS',
     'total_active_accts', 'total_overdue_accts'
 ]
-binary_flags = [
-    'Aadhar_flag', 'PAN_flag', 'VoterID_flag',
-    'PRI_has_negative_balance', 'SEC_has_negative_balance',
-    'has_negative_sanc_disb_gap', 'has_zero_sanc_pos_disb',
-    'has_zero_active_accts', 'has_overdue_with_zero_active'
+continuous_features = [
+    'disbursed_amount', 'asset_cost', 'ltv', 'age_at_disbursal',
+    *['log_' + name for name in log_features]
 ]
+binary_flags = ['has_negative_sanc_disb_gap', 'has_zero_sanc_pos_disb',
+                'has_zero_active_accts']
 
 
 def engineer(raw):
@@ -70,10 +68,7 @@ def engineer(raw):
     df['credit_history_len_months'] = df['CREDIT.HISTORY.LENGTH'].apply(parse_duration_to_months)
     df['age_at_disbursal'] = (df['parsed_disbursal'] - df['parsed_dob']).dt.days / 365.25
 
-    df['PRI_has_negative_balance'] = (df['PRI.CURRENT.BALANCE'] < 0).astype(int)
-    df['SEC_has_negative_balance'] = (df['SEC.CURRENT.BALANCE'] < 0).astype(int)
     df['PRI_CURRENT_BALANCE_floored'] = df['PRI.CURRENT.BALANCE'].clip(lower=0)
-    df['SEC_CURRENT_BALANCE_floored'] = df['SEC.CURRENT.BALANCE'].clip(lower=0)
     df['PRI_SANCTIONED_floored'] = df['PRI.SANCTIONED.AMOUNT'].clip(lower=0)
     df['PRI_DISBURSED_floored'] = df['PRI.DISBURSED.AMOUNT'].clip(lower=0)
     df['SEC_SANCTIONED_floored'] = df['SEC.SANCTIONED.AMOUNT'].clip(lower=0)
@@ -93,8 +88,10 @@ def engineer(raw):
     df['total_active_accts'] = total_active
     df['total_overdue_accts'] = total_overdue
     df['has_zero_active_accts'] = (total_active == 0).astype(int)
-    df['has_overdue_with_zero_active'] = ((total_active == 0) & (total_overdue > 0)).astype(int)
-    df['overdue_to_active_ratio'] = np.where(total_active > 0, total_overdue / total_active, 0.0)
+
+    for name in log_features:
+        values = df[name].astype(float)
+        df['log_' + name] = np.sign(values) * np.log1p(values.abs())
 
     df['bureau_score_band'] = df.apply(assign_bureau_band, axis=1)
     ltv_bins = [0, 60, 80, 90, np.inf]

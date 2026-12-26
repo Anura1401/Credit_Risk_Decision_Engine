@@ -18,9 +18,38 @@ training only. The next date block fits the probability calibration.
 Whole days stay together. This does not establish that labels would already
 be available by the next block or that every field is known at application.
 
-Local check on 233,154 rows, held out 25–31 October 2018 (37,512 loans):
-ROC-AUC 0.6259, Brier 0.1876, mean prediction 23.11%, observed 26.28%.
-The model underestimates the event rate by 3.17 percentage points.
+## Feature selection
+
+Stage 10 and the app use balanced logistic regression and sigmoid calibration.
+The design matrix shrank from 58 to 48 columns. Removed three ID-document
+flags, secondary balance and instalment, both negative-balance flags,
+new-account count, overdue-to-active ratio and overdue-with-no-active flag.
+Secondary loan amounts and account counts still contribute to aggregates.
+Nine skewed variables in log_features use sign(x) * log(1 + abs(x)) before
+scaling. Raw disbursed principal remains available for loss calculations.
+
+Screened individual removals and categorical groups, then refitted reduced
+sets together. A numerical bureau score and a capped balance-to-sanctioned
+ratio did not give consistent improvements. Adding active share to the
+selected model gained less than 0.0007 AUC in each earlier week, so it was
+omitted. The combined change beats the original logistic baseline on each
+earlier week, though pruning alone does not improve every fold.
+
+Each earlier evaluation used the preceding seven days for calibration and
+all earlier dates for training. Final calibration used 17–24 October.
+These are retrospective comparisons on the same 2018 dataset.
+
+| October dates | Original AUC | Reduced AUC | Original Brier | Reduced Brier |
+|---|---:|---:|---:|---:|
+| 4–10 | 0.62833 | 0.63283 | 0.16700 | 0.16663 |
+| 11–17 | 0.63626 | 0.63935 | 0.16019 | 0.15998 |
+| 18–24 | 0.62837 | 0.63046 | 0.16671 | 0.16659 |
+| 25–31 (previously examined) | 0.62595 | 0.62682 | 0.18759 | 0.18744 |
+
+On the last 37,512 of 233,154 loans the XGBoost benchmark was stronger
+(AUC 0.63684 and Brier 0.18614). This branch prioritises simplicity.
+Mean predicted risk was 23.08% versus 26.28% observed, a 3.20 percentage
+point shortfall, slightly worse than the original 3.17 point shortfall.
 The short test window and prior exploration limit generalisation. LGDs and
 loan decisions are scenarios. No lifetime loss or profitability is observed.
 
